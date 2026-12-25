@@ -1,31 +1,31 @@
-FROM golang:1.22-alpine AS builder
+# syntax=docker/dockerfile:1.7
 
-WORKDIR /usr/src/app/
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 
-# Use Go build cache for dependencies
-RUN --mount=type=cache,target=/go/pkg/mod \
+WORKDIR /src
+
+ARG TARGETOS
+ARG TARGETARCH
+
+COPY src/product-catalog/go.mod src/product-catalog/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
+    go mod download
+
+COPY src/product-catalog/ ./
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /root/.cache/go-build
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -buildvcs=false -ldflags="-s -w" -o /product-catalog .
 
-# Copy
-COPY go.mod go.sum ./
+FROM gcr.io/distroless/static-debian12:nonroot AS release
 
-# Download
-RUN go mod download
+WORKDIR /usr/src/app
 
-# Copy the rest of the source code
-COPY . .
-
-RUN go build -o product-catalog .
-
-####################################
-
-FROM alpine AS release
-
-WORKDIR /usr/src/app/
-
-COPY ./products/ ./products/
-COPY --from=builder /usr/src/app/product-catalog/ ./
+COPY --from=build --chown=nonroot:nonroot /product-catalog ./product-catalog
+COPY --chown=nonroot:nonroot src/product-catalog/products/ ./products/
 
 ENV PRODUCT_CATALOG_PORT=8088
-ENTRYPOINT [ "./product-catalog" ]
+EXPOSE 8088
+USER nonroot:nonroot
+
+ENTRYPOINT ["/usr/src/app/product-catalog"]
